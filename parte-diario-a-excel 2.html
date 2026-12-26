@@ -1,0 +1,107 @@
+<!DOCTYPE html><html lang="es"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"><title>Parte Diario a Excel</title>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/xlsx/0.18.5/xlsx.full.min.js"></script>
+<style>:root{color-scheme:light dark}body{font:15px system-ui,sans-serif;max-width:1200px;margin:auto;padding:12px}
+#drop{display:block;border:2px dashed #0b6e69;border-radius:8px;padding:22px;text-align:center;cursor:pointer}
+button{font:inherit;padding:8px 12px;margin:6px 6px 6px 0}.w{overflow:auto}table{border-collapse:collapse}th,td{border:1px solid #8886;padding:4px 7px;text-align:left;vertical-align:top}
+td[data-e]{background:#3b82f644}li{color:#c2410c}h1{font-size:clamp(1.25rem,5vw,1.8rem)}h2{font-size:1rem;overflow-wrap:anywhere}
+summary{padding:10px 0;cursor:pointer;font-weight:600}
+.bar{position:sticky;bottom:0;background:Canvas;display:flex;gap:8px;padding:8px 0 calc(8px + env(safe-area-inset-bottom));z-index:2}
+.bar button{margin:0;min-height:46px}#x{background:#0b6e69;color:#fff;border:0;border-radius:8px;flex:1}
+@media(max-width:700px){table,tbody,tr,td{display:block;width:100%;box-sizing:border-box}tr:first-child{display:none}
+tr{border:1px solid #8888;border-radius:8px;margin-bottom:10px;padding:4px 8px}
+td{display:grid;grid-template-columns:38% 1fr;gap:8px;border:0;border-bottom:1px solid #8883;padding:8px 0;font-size:16px;overflow-wrap:anywhere}
+td::before{content:attr(data-l);font-size:13px;opacity:.7}}
+</style></head><body>
+<h1>Parte Diario de Producción a Excel</h1>
+<label id="drop">Arrastra tus partes en PDF o toca para elegirlos<input id="in" type="file" accept=".pdf" multiple hidden></label>
+<p id="msg" role="status">Los PDF no salen de tu equipo.</p><p><label>Opcional: carga tu Excel de rotación para completar turno, país, teléfono y patente por RUT<br><input id="ref" type="file" accept=".xlsx"></label></p><div id="out"></div><div class="bar"><button id="x">Descargar Excel</button><button id="c">Limpiar</button></div>
+<script>
+pdfjsLib.GlobalWorkerOptions.workerSrc='https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.worker.min.js';
+const SHEETS={Resumen:['Fecha','Cuadrilla','Jefe de cuadrilla','Hoja','PK inicio','PK fin','Hora ingreso','Inicio charla','Fin charla','Inicio tareas','Detención colación','Reinicio','Detención actividades','Clima','Ubicación','Personas','Equipos'],
+Tareas:['Ítem','Descripción','Unidad','Cantidad'],
+'Mano de obra':['Ítem','RUT','Nombre','Categoría',...[...Array(12)].map((_,i)=>'Act '+(i+1)),'Total Hrs'],
+Equipos:['Ítem','ID equipo','Descripción','Operador','Operativas','Disponibles','Mantención','Panne','Totales','Observaciones']};
+const num=s=>s===''||s==null?'':/^\d+(,\d+)?$/.test(s)?+s.replace(',','.'):s;
+function rutOk(v){const s=v.replace(/[^\dkK]/g,'').toUpperCase();let t=0,m=2;for(let i=s.length-2;i>=0;i--){t+=s[i]*m;m=m===7?2:m+1}const d=11-t%11;return s.slice(-1)===(d===11?'0':d===10?'K':String(d))}
+function parse(items,H){
+ const it=items.filter(i=>i.str.trim()).map(i=>({s:i.str.trim(),l:i.transform[4],x:i.transform[4]+i.width/2,y:H-i.transform[5]})).sort((a,b)=>a.y-b.y||a.x-b.x);
+ const find=re=>{const f=it.find(i=>re.test(i.s));if(!f)throw Error('no es un Parte Diario reconocido (falta '+re.source+')');return f};
+ const warn=[],txt=a=>a.sort((p,q)=>p.y-q.y||p.x-q.x).map(i=>i.s).join(' ').replace(/\s+/g,' ').trim();
+ const right=(re,max=140)=>{const a=find(re);const c=it.filter(i=>Math.abs(i.y-a.y)<4&&i.l>a.x).sort((p,q)=>p.x-q.x)[0];return c&&c.x-a.x<max?c.s:''};
+ const desc=find(/^DESCRIPCIÓN DE LAS/),mo=find(/^MANO DE OBRA/),eq=find(/^EQUIPOS UTILIZADOS/),nom=find(/^NOMBRE Y APELLIDO/);
+ const times=it.filter(i=>/^\d{1,2}:\d\d$/.test(i.s));const first=times.length?times[0].y:0;
+ const horas=times.filter(i=>Math.abs(i.y-first)<4).sort((a,b)=>a.x-b.x).map(i=>i.s);
+ if(horas.length!==7)warn.push('Revisar horarios de cabecera');
+ const hoja=it.find(i=>/\d+_*\/_*\d+/.test(i.s));
+ // tareas
+ const nums=(a,b)=>it.filter(i=>i.y>a+3&&i.y<b-3&&/^\d{1,2}$/.test(i.s)&&i.x<find(/^ITEM$/).x+8);
+ const tareas=nums(desc.y+3,mo.y).map(n=>{const r=it.filter(i=>Math.abs(i.y-n.y)<7.6&&i.x>n.x+8);const u=r.filter(i=>i.x>440&&i.x<465),q=r.filter(i=>i.x>=465);return[+n.s,txt(r.filter(i=>i.x<=440)),txt(u),num(txt(q))]}).filter(t=>t[1]);
+ for(const t of tareas){const m=t[1].match(/TOTAL\s+(\d+(?:,\d+)?)\s*M3/i);if(m&&num(m[1])!==t[3])warn.push(`Tarea ${t[0]}: el texto dice ${m[1]} M3 y la cantidad es ${t[3]||'vacía'}`)}
+ // tablas por columnas
+ const table=(from,to,cols)=>nums(from,to).map(n=>{const c=cols.map(()=>[]);for(const i of it){if(Math.abs(i.y-n.y)>4.4||i===n||i.x<n.x+8)continue;let b=0;cols.forEach((x,k)=>{if(Math.abs(i.x-x)<Math.abs(i.x-cols[b]))b=k});c[b].push(i)}return[+n.s,...c.map(txt)]});
+ const hd=it.filter(i=>Math.abs(i.y-nom.y)<4&&/^\d{1,2}$/.test(i.s));
+ if(hd.length!==12)throw Error('no se encontraron las 12 columnas de imputación');
+ const mano=table(nom.y,eq.y,[find(/^RUT/).x,nom.x,find(/^CATEGORIA/).x,...hd.map(i=>i.x),find(/^Total Hrs/).x]).filter(r=>r[2]).map(r=>r.map((v,k)=>k>3?num(v):v));
+ for(const r of mano){const h=r.slice(4,16).reduce((a,v)=>a+(+v||0),0);if(Math.abs(h-r[16])>.01)warn.push(`${r[2]}: imputa ${h} h y el total dice ${r[16]}`);if(!rutOk(r[1]))warn.push(`${r[2]}: revisar RUT ${r[1]}`)}
+ const eh=[/^ID Equipo/,/^Descripción del/,/^Nombre operador/,/^Operativas/,/^Disponibles/,/^Preventivo/,/^Horas Panne/,/^Hrs Totales/,/^Observaciones/].map(re=>find(re).x);
+ const equipos=table(find(/^Preventivo/).y,H,eh).filter(r=>r[1]||r[2]).map(r=>r.map((v,k)=>k>3&&k<9?num(v):v));
+ for(const r of equipos){const s=r.slice(4,8).reduce((a,v)=>a+(+v||0),0);if(Math.abs(s-r[8])>.01)warn.push(`Equipo ${r[1]}: las horas suman ${s} y el total dice ${r[8]}`)}
+ const res=[right(/^FECHA:/),right(/^Cuadrilla:/,160),right(/^Jefe de cuadrilla/,160),hoja?hoja.s.replace(/_/g,''):'',right(/^PK Inicio/,60),right(/^PK Fin/,60),...[...Array(7)].map((_,i)=>horas[i]||''),'','',mano.length,equipos.length];
+ return{data:{Resumen:[res],Tareas:tareas,'Mano de obra':mano,Equipos:equipos},warn,it}}
+let ref={nom:{},pat:{}};
+const COLS=['RUT','NOMBRE',' CARGO','REG','FASE','SUPERVISOR','TURNO','HOSPEDAJE','Especialidad','Fase','Solicitante','PK DE TRABAJO','COMENTARIO','N° INVENTARIO','EQUIPO / VEHICULO','PATENTE','TELEFONO'];
+const key=v=>String(v??'').trim().toUpperCase();
+function loadRef(wb){const rows=n=>{const k=wb.SheetNames.find(s=>s.trim()===n);return k?XLSX.utils.sheet_to_json(wb.Sheets[k],{header:1,defval:'',raw:false}):[]};
+ const out={nom:{},pat:{}},n=rows('NOMINA BC'),h=n.findIndex(r=>r.some(c=>key(c)==='RUT'));
+ if(h<0)throw Error('no encontré la hoja NOMINA BC');
+ const at=COLS.map(c=>n[h].findIndex(x=>String(x).trim()===c.trim()));
+ for(const r of n.slice(h+1)){const id=key(r[at[0]]);if(id)out.nom[id]=at.map(i=>i<0?'':r[i]??'')}
+ const e=rows('EQUIPOS DUCTO'),eh=e.findIndex(r=>r.some(c=>key(c)==='INVENTARIO'));
+ if(eh>=0){const a=e[eh].findIndex(c=>key(c)==='INVENTARIO'),b=e[eh].findIndex(c=>key(c)==='PATENTE');for(const r of e.slice(eh+1))if(r[a]&&r[b])out.pat[key(r[a])]=r[b]}
+ ref=out;return Object.keys(out.nom).length}
+function nomina(partes){const people=new Map(),days=new Set();
+ for(const p of partes){const R=p.data.Resumen[0],m=String(R[0]).match(/^(\d{1,2})[\/.-](\d{1,2})[\/.-](\d{4})$/);
+  const day=m?Date.UTC(+m[3],m[2]-1,+m[1]):null;if(day!==null)days.add(day);
+  const mano=p.data['Mano de obra'],tok=s=>key(s).split(/\s+/);
+  const own=p.data.Equipos.map(e=>{const t=tok(e[3]),c=mano.filter(w=>{const n=tok(w[2]);return e[3]&&t.every(x=>n.includes(x))});return c.length===1?[key(c[0][1]),e]:null}).filter(Boolean);
+  for(const w of mano){const id=key(w[1]);let x=people.get(id);
+   if(!x){const base=ref.nom[id]?[...ref.nom[id]]:COLS.map(()=>'');x={c:base,h:{},eq:new Map(),note:new Set()};people.set(id,x)}
+   const c=x.c;c[0]=w[1];c[1]=w[2];c[2]=w[3];c[4]=c[4]||R[1];c[5]=R[2];c[11]=R[4]===R[5]?R[4]:R[4]+' - '+R[5];
+   for(const [o,e] of own)if(o===id)x.eq.set(e[1],e[2]);
+   if(day===null)x.note.add('Parte sin fecha válida');else{if(day in x.h&&x.h[day]!==w[16])x.note.add('Horas distintas en dos partes del '+R[0]);x.h[day]=w[16]}}}
+ const d=[...days].sort((a,b)=>a-b),head=['',...COLS,...d.map(t=>({t:'n',v:t/864e5+25569,z:'dd-mm-yyyy'}))];
+ const body=[...people.values()].map(x=>{const c=[...x.c];c[12]=[...x.note].join('; ');
+  if(x.eq.size){c[13]=[...x.eq.keys()].join(' / ');c[14]=[...x.eq.values()].join(' / ');c[15]=[...x.eq.keys()].map(k=>ref.pat[key(k)]||'').filter(Boolean).join(' / ')}else{c[13]=c[14]=c[15]=''}
+  return['',...c.map(v=>typeof v==='string'&&/^[=+@]/.test(v)?"'"+v:v),...d.map(t=>x.h[t]??'')]});
+ const blank=Array(18).fill('');
+ const s=XLSX.utils.aoa_to_sheet([blank,[...blank,...d.map(t=>'DLMMJVS'[new Date(t).getUTCDay()])],head,...body]);
+ d.forEach((t,i)=>{const col=XLSX.utils.encode_col(18+i);s[col+'1']={t:'n',v:body.filter(r=>typeof r[18+i]==='number').length,f:`COUNT(${col}4:${col}${Math.max(4,body.length+3)})`}});
+ s['!cols']=head.map((_,i)=>({wch:i===0?2:i>17?11:[13,36,30,8,22,28,10,10,14,18,18,16,24,18,30,12,14][i-1]}));
+ s['!autofilter']={ref:'B3:'+XLSX.utils.encode_col(head.length-1)+(body.length+3)};return s}
+function book(partes){const wb=XLSX.utils.book_new();XLSX.utils.book_append_sheet(wb,nomina(partes),'NOMINA BC');
+ for(const k of ['Tareas','Equipos']){const head=['Archivo','Fecha',...SHEETS[k]];XLSX.utils.book_append_sheet(wb,XLSX.utils.aoa_to_sheet([head,...partes.flatMap(p=>p.data[k].map(r=>[p.name,p.data.Resumen[0][0],...r]))]),k)}
+ XLSX.utils.book_append_sheet(wb,XLSX.utils.aoa_to_sheet([['Archivo','Aviso'],...partes.flatMap(p=>(p.warn.length?p.warn:['Sin alertas automáticas']).map(w=>[p.name,w]))]),'Avisos');return wb}
+const $=s=>document.querySelector(s),el=(t,p={},...k)=>{const e=Object.assign(document.createElement(t),p);e.append(...k);return e};let partes=[],busy=false;
+async function marks(page,r,p){const v=page.getViewport({scale:3}),c=el('canvas',{width:v.width,height:v.height}),g=c.getContext('2d',{willReadFrequently:true});await page.render({canvasContext:g,viewport:v}).promise;
+ const yellow=i=>{const d=g.getImageData(Math.round((i.l-4)*3),Math.round((i.y-5)*3),Math.ceil((2*(i.x-i.l)+8)*3),21).data;let n=0;for(let k=0;k<d.length;k+=4)if(d[k]>220&&d[k+1]>220&&d[k+2]<90)n++;return n/(d.length/4)>.3};
+ const pick=names=>r.it.filter(i=>names.includes(i.s)&&yellow(i)).map(i=>i.s).join(', ');
+ p.data.Resumen[0][13]=pick(['Normal','Lluvia','Nieve']);p.data.Resumen[0][14]=pick(['EB-1','EB-2','EB-3','ET','CLZ'])}
+async function add(files){if(busy)return;busy=true;const errs=[];
+ for(const f of files){try{const d=await pdfjsLib.getDocument({data:await f.arrayBuffer(),isEvalSupported:false}).promise;
+   for(let n=1;n<=d.numPages;n++){const name=f.name+' (pág. '+n+')';$('#msg').textContent='Leyendo '+name;
+    try{if(partes.some(p=>p.name===name))continue;const pg=await d.getPage(n),r=parse((await pg.getTextContent()).items,pg.view[3]),p={name,data:r.data,warn:r.warn};
+     try{await marks(pg,r,p)}catch{p.warn.push('Completar clima y ubicación a mano')}
+     if(!p.data.Resumen[0][13]||!p.data.Resumen[0][14])p.warn.push('Revisar clima y ubicación');
+     const key=q=>[0,1,3,4].map(i=>q.data.Resumen[0][i]).join('|');if(partes.some(q=>key(q)===key(p)))p.warn.push('Posible parte duplicado');partes.push(p)}
+    catch(e){errs.push(name+': '+e.message)}}
+   await d.destroy()}catch(e){errs.push(f.name+': '+e.message)}}
+ busy=false;draw();$('#msg').textContent=`${partes.length} hoja(s) leída(s). `+errs.join(' · ')}
+function draw(){$('#out').replaceChildren(...partes.map(p=>el('section',{},el('h2',{textContent:p.name}),el('ul',{},...p.warn.map(w=>el('li',{textContent:w}))),
+ ...Object.keys(SHEETS).map(k=>el('details',{open:k==='Resumen'},el('summary',{textContent:k+' ('+p.data[k].length+')'}),el('div',{className:'w'},el('table',{},el('tr',{},...SHEETS[k].map(h=>el('th',{textContent:h}))),
+ ...p.data[k].map(r=>el('tr',{},...r.map((v,i)=>{const td=el('td',{textContent:v,contentEditable:'true'});td.dataset.l=SHEETS[k][i];td.oninput=()=>{const t=td.textContent.trim();r[i]=typeof v==='number'&&/^\d+([.,]\d+)?$/.test(t)?+t.replace(',','.'):t;td.dataset.e=1;const m=`Editado a mano: ${k}, fila ${p.data[k].indexOf(r)+1}, ${SHEETS[k][i]}`;if(!p.warn.includes(m))p.warn.push(m)};return td}))))))))))}
+$('#in').onchange=e=>{add([...e.target.files]);e.target.value=''};document.ondragover=e=>e.preventDefault();document.ondrop=e=>{e.preventDefault();add([...e.dataTransfer.files])};
+$('#x').onclick=()=>{if(!partes.length){$('#msg').textContent='Primero carga un PDF.';return}const n=partes.filter(p=>p.warn.length).length;if(!n||confirm(n+' hoja(s) tienen avisos. Se incluyen en la hoja Avisos. ¿Descargar?'))XLSX.writeFile(book(partes),'partes_diarios.xlsx')};
+$('#ref').onchange=async e=>{const f=e.target.files[0];if(!f)return;$('#msg').textContent='Leyendo nómina…';try{const n=loadRef(XLSX.read(await f.arrayBuffer()));$('#msg').textContent='Nómina cargada: '+n+' personas.'}catch(err){$('#msg').textContent='No pude leer la nómina: '+err.message}};
+$('#c').onclick=()=>{if(busy)return;partes=[];draw();$('#msg').textContent='Datos borrados.'};
+</script></body></html>
